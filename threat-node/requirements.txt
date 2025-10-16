@@ -1,0 +1,7 @@
+scapy
+pyshark
+watchdog
+cryptography
+loguru
+rich
+python-dotenv

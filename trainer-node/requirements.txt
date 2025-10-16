@@ -1,0 +1,8 @@
+torch
+transformers
+datasets
+accelerate
+ollama
+loguru
+rich
+python-dotenv
