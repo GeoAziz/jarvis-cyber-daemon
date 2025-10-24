@@ -1,70 +1,271 @@
 version: '3.9'
 
 services:
-
   orchestrator:
-    build: ./orchestrator-node
+    build: ./nodes/orchestrator
     container_name: orchestrator-node
     ports:
       - "${FASTAPI_PORT:-8000}:${FASTAPI_PORT:-8000}"
     volumes:
-      - ./orchestrator-node/src:/app
-      - ./models:/models
+      - ./nodes/orchestrator/src:/app/src
+      - ./nodes/orchestrator/config:/app/config
+      - /mnt/jarvis_core/orchestrator/data:/app/data
+      - /mnt/jarvis_core/orchestrator/logs:/app/logs
     environment:
       - NODE_ROLE=orchestrator
-      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP}
-      - REDIS_PORT=${REDIS_PORT}
-      - FASTAPI_PORT=${FASTAPI_PORT}
+      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP:-10.42.0.6}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - FASTAPI_PORT=${FASTAPI_PORT:-8000}
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-supersecret}
+      - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - LOG_PATH=${LOG_PATH:-/data/logs}
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.6
     depends_on:
       - redis
+      - minio
+      - mongodb
+      - prometheus
 
   redis:
     image: redis:latest
     container_name: redis-server
+    command: redis-server --requirepass ${REDIS_PASSWORD:-supersecret}
     ports:
-      - "${REDIS_PORT:-6379}:${REDIS_PORT:-6379}"
+      - "${REDIS_PORT:-6379}:6379"
     volumes:
-      - redis-data:/data
+      - /mnt/jarvis_core/redis:/data
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.10
 
+  minio:
+    image: minio/minio
+    container_name: minio-server
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - /mnt/jarvis_core/minio:/data
+    environment:
+      - MINIO_ROOT_USER=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_ROOT_PASSWORD=${MINIO_ROOT_PASSWORD:-supersecret}
+    command: server /data --console-address ":9001"
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.11
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  mongodb:
+    image: mongo:latest
+    container_name: mongodb-server
+    ports:
+      - "27017:27017"
+    volumes:
+      - /mnt/jarvis_core/mongodb:/data/db
+    environment:
+      - MONGO_INITDB_ROOT_USERNAME=${MONGO_USER:-jarvis}
+      - MONGO_INITDB_ROOT_PASSWORD=${MONGO_PASSWORD:-supersecret}
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.12
+    command: mongod --auth
+
+  prometheus:
+    image: prom/prometheus
+    container_name: prometheus-server
+    ports:
+      - "9091:9090"
+    volumes:
+      - ./nodes/orchestrator/config/prometheus.yml:/etc/prometheus/prometheus.yml
+      - /mnt/jarvis_core/prometheus:/prometheus
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.13
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+
+  grafana:
+    image: grafana/grafana
+    container_name: grafana-server
+    network_mode: host
+    volumes:
+      - /mnt/jarvis_core/grafana:/var/lib/grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN:-admin}
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-jarvis123}
+    depends_on:
+      - prometheus
+
+  # OSINT Node for intelligence gathering
   osint-node:
-    build: ./osint-node
+    build: ./nodes/osint
     container_name: osint-node
+    ports:
+      - "8001:8000"
+    volumes:
+      - ./nodes/osint/src:/app/src
+      - /mnt/jarvis_core/osint/data:/app/data
+      - /mnt/jarvis_core/osint/logs:/app/logs
     environment:
       - NODE_ROLE=osint
-      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP}
-      - REDIS_PORT=${REDIS_PORT}
+      - NODE_ID=osint-1
+      - API_PORT=8000
+      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP:-10.42.0.1}
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-supersecret}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-supersecret}
+      - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.4
     depends_on:
       - redis
+      - minio
+      - mongodb
 
+  # Threat Node for network analysis
   threat-node:
-    build: ./threat-node
+    build: ./nodes/threat
     container_name: threat-node
+    ports:
+      - "8002:8000"
+    volumes:
+      - ./nodes/threat/src:/app/src
+      - /mnt/jarvis_core/threat/pcaps:/app/data/pcaps
+      - /mnt/jarvis_core/threat/logs:/app/logs
     environment:
       - NODE_ROLE=threat
-      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP}
-      - REDIS_PORT=${REDIS_PORT}
+      - NODE_ID=threat-1
+      - API_PORT=8000
+      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP:-10.42.0.1}
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-supersecret}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-supersecret}
+      - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
+      - CAPTURE_INTERFACE=eth0
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.3
     depends_on:
       - redis
+      - minio
+      - mongodb
 
+  # Data Node for dataset management
   data-node:
-    build: ./data-node
+    build: ./nodes/data
     container_name: data-node
+    ports:
+      - "8003:8000"
+    volumes:
+      - ./nodes/data/src:/app/src
+      - /mnt/jarvis_core/data/datasets:/app/data
+      - /mnt/jarvis_core/data/logs:/app/logs
     environment:
       - NODE_ROLE=data
-      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP}
-      - REDIS_PORT=${REDIS_PORT}
+      - NODE_ID=data-1
+      - API_PORT=8000
+      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP:-10.42.0.1}
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-supersecret}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-supersecret}
+      - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.2
     depends_on:
       - redis
+      - minio
+      - mongodb
 
+  # Trainer Node for model training
   trainer-node:
-    build: ./trainer-node
+    build: ./nodes/trainer
     container_name: trainer-node
+    ports:
+      - "8004:8000"
+    volumes:
+      - ./nodes/trainer/src:/app/src
+      - /mnt/jarvis_core/trainer/models:/app/models
+      - /mnt/jarvis_core/trainer/data:/app/data
+      - /mnt/jarvis_core/trainer/logs:/app/logs
     environment:
       - NODE_ROLE=trainer
-      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP}
-      - REDIS_PORT=${REDIS_PORT}
+      - NODE_ID=trainer-1
+      - API_PORT=8000
+      - ORCHESTRATOR_IP=${ORCHESTRATOR_IP:-10.42.0.1}
+      - REDIS_HOST=redis
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-supersecret}
+      - MINIO_ENDPOINT=minio:9000
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-supersecret}
+      - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
+      - BATCH_SIZE=32
+      - LEARNING_RATE=0.001
+      - NUM_EPOCHS=10
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.5
     depends_on:
       - redis
+      - minio
+      - mongodb
 
-volumes:
-  redis-data:
+networks:
+  jarvis_net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 10.42.0.0/24

@@ -1,0 +1,79 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+venv/
+.env
+.venv/
+
+# IDEs and editors
+.idea/
+.vscode/
+*.swp
+*.swo
+.DS_Store
+
+# Project specific
+/nodes/*/data/
+/models/
+/logs/
+.minio.sys/
+
+# Storage
+/mnt/jarvis_core/
+/minio/
+/mongodb/
+/redis/
+/prometheus/
+/grafana/
+
+# Temporary files
+*.log
+*.tmp
+*.temp
+*.bak
+
+# Docker
+.docker/
+docker-compose.override.yml
+
+# Training artifacts
+*.ckpt
+*.pth
+*.h5
+*.model
+*.weights
+
+# Security
+*.key
+*.pem
+*.crt
+.env.*
+!.env.example
+
+# Documentation build
+/docs/_build/
+/site/
+
+# Node specific
+/nodes/*/models/
+/nodes/*/cache/
