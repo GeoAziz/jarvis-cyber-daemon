@@ -53,11 +53,20 @@ jobs:
           set -e
           # run pytest and save an output log
           pytest -q tests/integration/test_smoke_model.py | tee pytest.log || true
+      - name: Sanitize model name for artifact
+        id: sanitize
+        run: |
+          # replace characters that are not allowed in artifact names (e.g. '/').
+          MODEL_SAFE=$(echo "${{ matrix.model }}" | tr '/' '-')
+          # expose as a step output so later steps can reference it (evaluated at runtime)
+          echo "MODEL_SAFE=$MODEL_SAFE" >> $GITHUB_OUTPUT
+
       - name: Upload pytest log
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: smoke-test-logs-${{ matrix.model }}
+          # reference the runtime-computed, sanitized name produced by the sanitize step
+          name: smoke-test-logs-${{ steps.sanitize.outputs.MODEL_SAFE }}
           path: |
             pytest.log
             .pytest_cache
