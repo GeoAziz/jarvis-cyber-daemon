@@ -1,5 +1,8 @@
 # 🧠 Super Jarvis Cyber-Intelligence Network
 
+![Validate Compose](https://github.com/GeoAziz/jarvis-cyber-daemon/actions/workflows/ci-validate-compose.yml/badge.svg)
+![Integration Smoke](https://github.com/GeoAziz/jarvis-cyber-daemon/actions/workflows/ci-integration.yml/badge.svg)
+
 A distributed AI-driven cyber-intelligence system for autonomous data gathering, analysis, threat detection, and model fine-tuning.
 
 ## 🏗️ System Architecture
@@ -141,6 +144,32 @@ Base path: `/mnt/jarvis_core/`
 - Node status: `http://localhost:8000/nodes` (Orchestrator API)
 
 ## 🤝 Contributing
+
+## Model loading & inference configuration
+
+This project supports loading both sequence-classification models (e.g. SecureBERT-style models) and causal LMs (e.g. SecurityLLM). The inference workers and threat node try to load a local model from the host-mounted `./models` directory first, then fall back to a small public model when necessary.
+
+Key environment variables
+
+- `INFERENCE_MODEL` — model name or path (example: `ehsanaghaei/SecureBERT`)
+- `INFERENCE_MODEL_DIR` — directory where local models are mounted (default: `/models` when you mount `./models`)
+- `INFERENCE_MODEL_TYPE` — `auto` (default) | `classification` | `causal`. `auto` will try classification first then causal, then fallback to a small public classification model.
+- `INFERENCE_DEVICE` — preferred device (e.g. `cuda`, `cpu`). If not set, the code detects CUDA automatically.
+- `INFERENCE_BATCH_SIZE`, `INFERENCE_BATCH_WAIT_SECS` — batching controls for the inference worker.
+
+Pre-download models for reliability
+
+To avoid runtime downloads and to make deployment deterministic, pre-download your Hugging Face models into the repository-level `./models` directory and mount it into the containers (this repo's `docker-compose.yml` contains an example mount `- ./models:/models:ro`).
+
+Quantization and resource notes
+
+- The code attempts to load quantized weights when `INFERENCE_QUANTIZATION` is set (4-bit/8-bit). Quantization requires additional libs (e.g., `bitsandbytes`) and can reduce memory usage but may need GPU support.
+- Loading large LLMs requires significant RAM/VRAM. For CI or quick smoke tests, prefer a small model such as `distilbert-base-uncased` or a small causal model.
+
+Smoke-test guidance
+
+Run the lightweight fast unit tests locally first (they stub heavy libs). For end-to-end model load tests, create an integration CI job or run on a machine with `torch` and `transformers` installed and with network access.
+
 
 1. Fork the repository
 2. Create your feature branch

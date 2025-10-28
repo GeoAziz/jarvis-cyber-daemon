@@ -13,15 +13,18 @@ RUN apt-get update && apt-get install -y \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy source code and config
 COPY src/ ./src/
 COPY config/ ./config/
+COPY ../../shared/ ./shared/
 
-# Setup Ollama with Mistral model
-RUN ollama pull mistral:7b-instruct
+# Note: model pulls via Ollama require a running ollama server and cannot
+# reliably run during image build. Model provisioning should be done at
+# runtime (container startup) or by pre-pulling on the host. The trainer
+# will attempt to use models available at `MODEL_PATH` or via the
+# configured model loader at runtime.
 
 # Environment variables
-ENV PYTHONPATH=/app/src \
+ENV PYTHONPATH=/app:/app/src:/app/shared \
     MODEL_PATH=/app/models \
     CONFIG_PATH=/app/config \
     MINIO_BUCKET=jarvis

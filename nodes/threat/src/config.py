@@ -29,3 +29,10 @@ REDIS_CHANNEL = os.getenv("REDIS_CHANNEL", "threat-events")
 # Network Configuration
 INTERFACE = os.getenv("CAPTURE_INTERFACE", "eth0")
 PCAP_DIR = os.getenv("PCAP_DIR", "/app/data/pcaps")
+
+# Model / inference tuning
+MODEL_INFERENCE_TIMEOUT = int(os.getenv("MODEL_INFERENCE_TIMEOUT", "5"))
+# Number of consecutive model failures before disabling model enrichment
+MODEL_CIRCUIT_BREAKER_MAX_FAILURES = int(os.getenv("MODEL_CIRCUIT_BREAKER_MAX_FAILURES", "3"))
+# Cooldown seconds to keep model disabled after tripping circuit breaker
+MODEL_CIRCUIT_BREAKER_COOLDOWN = int(os.getenv("MODEL_CIRCUIT_BREAKER_COOLDOWN", "60"))

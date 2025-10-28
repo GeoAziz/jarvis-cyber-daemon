@@ -142,3 +142,53 @@ class OrchestratorServices:
         except Exception as e:
             logger.error(f"Error getting metrics for node {node_id}: {str(e)}")
             return {}
+
+    def process_inference_message(self, message: Dict) -> None:
+        """Process an incoming inference_result message: persist and attempt OSINT correlation.
+
+        message: {"type": "inference_result", "meta": {...}, "result": {...}, "timestamp": ...}
+        """
+        try:
+            # Persist inference for auditing
+            self.db.inferences.insert_one({
+                "message": message,
+                "received_at": datetime.utcnow().isoformat()
+            })
+
+            # Attempt a lightweight correlation with OSINT findings stored in MinIO
+            src_ip = message.get("meta", {}).get("src") or message.get("meta", {}).get("src_ip")
+            correlated = False
+            if src_ip:
+                try:
+                    # List recent scan objects in the MinIO bucket
+                    prefix = "scans/"
+                    for obj in self.minio.list_objects(settings.MINIO_BUCKET, prefix=prefix, recursive=True):
+                        try:
+                            data = self.minio.get_object(settings.MINIO_BUCKET, obj.object_name)
+                            payload = json.loads(data.read().decode('utf-8'))
+                            # payload is a list of findings
+                            for finding in payload:
+                                content = (finding.get('content_preview') or '') + ' ' + (finding.get('title') or '')
+                                if src_ip in content or src_ip == finding.get('url'):
+                                    # store correlation
+                                    self.db.correlations.insert_one({
+                                        "src_ip": src_ip,
+                                        "inference": message,
+                                        "finding": finding,
+                                        "matched_at": datetime.utcnow().isoformat()
+                                    })
+                                    correlated = True
+                                    break
+                            if correlated:
+                                break
+                        except Exception:
+                            continue
+                except Exception:
+                    logger.exception("OSINT correlation check failed")
+
+            # If no correlation found, record as standalone inference
+            if not correlated:
+                logger.debug("No OSINT correlation for inference meta=%s", message.get('meta'))
+
+        except Exception as e:
+            logger.error(f"Failed to process inference message: {e}")

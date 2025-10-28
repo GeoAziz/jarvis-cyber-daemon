@@ -21,6 +21,8 @@ services:
       - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
       - LOG_LEVEL=${LOG_LEVEL:-INFO}
       - LOG_PATH=${LOG_PATH:-/data/logs}
+    env_file:
+      - ./.env
     networks:
       jarvis_net:
         ipv4_address: 10.42.0.6
@@ -143,6 +145,8 @@ services:
       - redis
       - minio
       - mongodb
+    env_file:
+      - ./.env
 
   # Threat Node for network analysis
   threat-node:
@@ -154,6 +158,9 @@ services:
       - ./nodes/threat/src:/app/src
       - /mnt/jarvis_core/threat/pcaps:/app/data/pcaps
       - /mnt/jarvis_core/threat/logs:/app/logs
+      - ./models:/models:ro
+    env_file:
+      - ./.env
     environment:
       - NODE_ROLE=threat
       - NODE_ID=threat-1
@@ -167,6 +174,9 @@ services:
       - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-supersecret}
       - MONGO_URI=mongodb://${MONGO_USER:-jarvis}:${MONGO_PASSWORD:-supersecret}@mongodb:27017/
       - CAPTURE_INTERFACE=eth0
+      - INFERENCE_MODEL_DIR=/models
+      - INFERENCE_MODEL=${INFERENCE_MODEL:-ehsanaghaei/SecureBERT}
+      - INFERENCE_MODEL_TYPE=${INFERENCE_MODEL_TYPE:-classification}
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -184,6 +194,32 @@ services:
       - redis
       - minio
       - mongodb
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Optional: consume Docker secrets (requires Swarm or a secrets-capable runtime).
+      # To enable: create secret files via `./scripts/create_secret_files.sh` then
+      # uncomment the block below and deploy with a secrets-capable runtime.
+      # secrets:
+      #   - redis_password
+      #   - minio_root_password
+    # Optional: consume Docker secrets (requires Swarm or a secrets-capable runtime).
+    # To enable: create secret files via `./scripts/create_secret_files.sh` then
+    # uncomment the block below and deploy with a secrets-capable runtime.
+    # secrets:
+    #   - redis_password
+    #   - minio_root_password
+  # Optional: mount development TLS certificates (for local mTLS testing)
+  # volumes:
+  #   - ./secrets/dev-certs:/etc/ssl/jarvis:ro
+  # environment:
+  #   - USE_TLS=true
+  #   - TLS_CERT_FILE=/etc/ssl/jarvis/node.crt
+  #   - TLS_KEY_FILE=/etc/ssl/jarvis/node.key
+  #   - TLS_CA_FILE=/etc/ssl/jarvis/ca.crt
 
   # Data Node for dataset management
   data-node:
@@ -221,6 +257,8 @@ services:
       - redis
       - minio
       - mongodb
+    env_file:
+      - ./.env
 
   # Trainer Node for model training
   trainer-node:
@@ -262,6 +300,55 @@ services:
       - redis
       - minio
       - mongodb
+    env_file:
+      - ./.env
+
+  inference-worker:
+    build: ./nodes/inference
+    container_name: inference-worker
+    volumes:
+      - ./nodes/inference/src:/opt/app/src
+      - ./secrets/dev-certs:/etc/ssl/jarvis:ro
+      - ./models:/models:ro
+    environment:
+      - REDIS_HOST=${REDIS_HOST:-redis}
+      - REDIS_PORT=${REDIS_PORT:-6379}
+      - REDIS_CHANNEL=${REDIS_CHANNEL:-threat-events}
+      - REDIS_INFERENCE_QUEUE=${REDIS_INFERENCE_QUEUE:-inference-queue}
+      - REDIS_PASSWORD=${REDIS_PASSWORD:-supersecret}
+      - MINIO_ENDPOINT=${MINIO_ENDPOINT:-minio:9000}
+      - MINIO_ACCESS_KEY=${MINIO_ROOT_USER:-jarvis}
+      - MINIO_SECRET_KEY=${MINIO_ROOT_PASSWORD:-supersecret}
+      - MINIO_BUCKET=${MINIO_BUCKET:-threat-data}
+      - INFERENCE_METRICS_PORT=${INFERENCE_METRICS_PORT:-9100}
+      - INFERENCE_HEALTH_PORT=${INFERENCE_HEALTH_PORT:-9101}
+      - INFERENCE_DLQ_BUCKET=${INFERENCE_DLQ_BUCKET:-dead-letter}
+      - INFERENCE_BATCH_SIZE=${INFERENCE_BATCH_SIZE:-8}
+      - INFERENCE_BATCH_WAIT_SECS=${INFERENCE_BATCH_WAIT_SECS:-0.5}
+      - INFERENCE_MODEL_DIR=/models
+      - INFERENCE_MODEL=${INFERENCE_MODEL:-ehsanaghaei/SecureBERT}
+      - INFERENCE_MODEL_TYPE=${INFERENCE_MODEL_TYPE:-classification}
+      - INFERENCE_USE_TLS=${INFERENCE_USE_TLS:-false}
+      - TLS_CERT_FILE=${TLS_CERT_FILE:-/etc/ssl/jarvis/node.crt}
+      - TLS_KEY_FILE=${TLS_KEY_FILE:-/etc/ssl/jarvis/node.key}
+      - TLS_CA_FILE=${TLS_CA_FILE:-/etc/ssl/jarvis/ca.crt}
+    env_file:
+      - ./.env
+    networks:
+      jarvis_net:
+        ipv4_address: 10.42.0.20
+    depends_on:
+      - redis
+      - minio
+      - prometheus
+    ports:
+      - "9100:9100" # metrics
+      - "9101:9101" # health
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9101/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
 networks:
   jarvis_net:

@@ -13,6 +13,10 @@ from prometheus_client import start_http_server, Counter, Gauge
 from loguru import logger
 from config import settings
 from services import OrchestratorServices
+from shared.logging import configure_logging
+import os
+import threading
+import json
 
 
 # Prometheus metrics (will be created in main guard)
@@ -41,22 +45,46 @@ services = OrchestratorServices()
 @app.on_event("startup")
 async def startup_event():
     """Initialize services on startup"""
+    # configure structured logging for the orchestrator
+    app.logger = configure_logging("orchestrator", settings.NODE_ID if hasattr(settings, 'NODE_ID') else None)
     # Start Prometheus metrics server
     start_http_server(9090)
-    logger.info("Prometheus metrics server started on port 9090")
+    app.logger.info("Prometheus metrics server started on port 9090")
     
     # Initialize core services
     try:
         # Ensure MinIO buckets exist
         services._init_minio()
-        logger.info("MinIO buckets initialized")
-        
+        app.logger.info("MinIO buckets initialized")
+
+        # Start a background thread to subscribe to inference_result messages
+        def _redis_subscriber():
+            pubsub = services.redis.pubsub()
+            channel = os.getenv('REDIS_CHANNEL', 'threat-events')
+            pubsub.subscribe(channel)
+            app.logger.info("Orchestrator subscribed to Redis channel %s", channel)
+            for msg in pubsub.listen():
+                if not msg:
+                    continue
+                if msg.get('type') != 'message':
+                    continue
+                try:
+                    data = json.loads(msg.get('data') or '{}')
+                    if data.get('type') == 'inference_result':
+                        services.process_inference_message(data)
+                except Exception:
+                    app.logger.exception('Failed to handle redis message')
+
+        t = threading.Thread(target=_redis_subscriber, daemon=True)
+        t.start()
+        app.logger.info('Inference subscriber thread started')
+
         # Start background tasks
         asyncio.create_task(health_check_loop())
-        logger.info("Health check loop started")
-        
+        app.logger.info("Health check loop started")
+
     except Exception as e:
-        logger.error(f"Startup error: {str(e)}")
+        app.logger.error(f"Startup error: {str(e)}")
         raise
 
 @app.get("/")
@@ -132,7 +160,7 @@ async def health_check_loop():
                         node_type=node["type"]
                     ).set(1 if current_status["status"] == "active" else 0)
                     
-                    logger.debug(f"Health check for node {node_id}: {current_status['status']}")
+                    app.logger.debug(f"Health check for node {node_id}: {current_status['status']}")
         except Exception as e:
             logger.error(f"Health check error: {str(e)}")
         

@@ -8,6 +8,7 @@ from config import API_HOST, API_PORT, NODE_ROLE, NODE_ID
 from services.osint_service import OsintService
 from services.storage_service import StorageService
 from services.message_service import MessageService
+from shared.logging import configure_logging
 
 app = FastAPI(title=f"JARVIS {NODE_ROLE.upper()} Node", version="1.0.0")
 osint_service = None
@@ -23,7 +24,9 @@ async def startup_event():
     message_service = MessageService()
     osint_service = OsintService(storage_service, message_service)
     
-    logger.info(f"🚀 {NODE_ROLE} node {NODE_ID} started successfully")
+    # Configure structured logging
+    app.logger = configure_logging(NODE_ROLE, NODE_ID)
+    app.logger.info(f"🚀 {NODE_ROLE} node {NODE_ID} started successfully")
 
 @app.get("/health")
 async def health_check():

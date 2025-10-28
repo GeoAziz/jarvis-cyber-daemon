@@ -1,0 +1,31 @@
+name: Validate docker-compose.yml
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml (docker compose config)
+        run: |
+          echo "Validating docker-compose.yml with 'docker compose config'"
+          # If docker is available on the runner, this will parse the compose file.
+          if command -v docker >/dev/null 2>&1; then
+            docker compose -f docker-compose.yml config -q
+          else
+            echo "docker CLI not available; falling back to YAML parse"
+            python3 - <<'PY'
+import yaml, sys
+try:
+    yaml.safe_load(open('docker-compose.yml'))
+    print('YAML OK')
+except Exception as e:
+    print('YAML PARSE FAILED:', e)
+    sys.exit(1)
+PY

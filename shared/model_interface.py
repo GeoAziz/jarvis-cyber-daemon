@@ -1,7 +1,7 @@
 import os
 from typing import Dict, List, Optional
 import torch
-from transformers import AutoModelForCausalLM, AutoTokenizer, pipeline
+from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer, pipeline
 from loguru import logger
 
 class ModelInterface:
@@ -18,40 +18,107 @@ class ModelInterface:
         try:
             model_path = os.path.join(self.model_dir, model_name)
             logger.info(f"Loading model from: {model_path}")
-            
-            # Load tokenizer
-            self.tokenizer = AutoTokenizer.from_pretrained(model_path)
-            
-            # Load model with quantization if specified
-            if quantization == "4bit":
-                self.model = AutoModelForCausalLM.from_pretrained(
-                    model_path,
-                    device_map="auto",
-                    load_in_4bit=True
-                )
-            elif quantization == "8bit":
-                self.model = AutoModelForCausalLM.from_pretrained(
-                    model_path,
-                    device_map="auto",
-                    load_in_8bit=True
-                )
-            else:
-                self.model = AutoModelForCausalLM.from_pretrained(
-                    model_path,
-                    device_map="auto"
-                )
-            
-            # Set up pipeline
+
+            # Detect if model_path is a local directory
+            is_local = os.path.isdir(model_path)
+            local_args = {"local_files_only": True} if is_local else {}
+
+            # Allow explicit override of model type: 'auto' | 'classification' | 'causal'
+            desired_type = os.getenv("INFERENCE_MODEL_TYPE", "auto").lower()
+
+            # helper to choose proper device arg for transformers pipeline
+            def _device_arg(dev_str: Optional[str]):
+                if not dev_str:
+                    return -1
+                ds = str(dev_str).lower()
+                if 'cuda' in ds or 'gpu' in ds:
+                    return 0
+                return -1
+
+            tried = []
+
+            # First, attempt classification models if requested or auto
+            if desired_type in ("classification", "auto"):
+                try:
+                    self.tokenizer = AutoTokenizer.from_pretrained(model_path, **local_args)
+                    if quantization == "4bit":
+                        self.model = AutoModelForSequenceClassification.from_pretrained(
+                            model_path,
+                            device_map="auto",
+                            load_in_4bit=True,
+                            **local_args
+                        )
+                    elif quantization == "8bit":
+                        self.model = AutoModelForSequenceClassification.from_pretrained(
+                            model_path,
+                            device_map="auto",
+                            load_in_8bit=True,
+                            **local_args
+                        )
+                    else:
+                        self.model = AutoModelForSequenceClassification.from_pretrained(
+                            model_path,
+                            device_map="auto",
+                            **local_args
+                        )
+                    self.model_type = 'classification'
+                except Exception as e:
+                    tried.append(('classification', str(e)))
+
+            # If classification not set, try causal LM when requested or auto
+            if not getattr(self, 'model_type', None) and desired_type in ("causal", "auto"):
+                try:
+                    # tokenizer may already be set from classification attempt
+                    if not getattr(self, 'tokenizer', None):
+                        self.tokenizer = AutoTokenizer.from_pretrained(model_path, **local_args)
+
+                    if quantization == "4bit":
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_path,
+                            device_map="auto",
+                            load_in_4bit=True,
+                            **local_args
+                        )
+                    elif quantization == "8bit":
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_path,
+                            device_map="auto",
+                            load_in_8bit=True,
+                            **local_args
+                        )
+                    else:
+                        self.model = AutoModelForCausalLM.from_pretrained(
+                            model_path,
+                            device_map="auto",
+                            **local_args
+                        )
+                    self.model_type = 'causal'
+                except Exception as e:
+                    tried.append(('causal', str(e)))
+
+            # If neither worked, fall back to a small public model (distilbert) as classification
+            if not getattr(self, 'model_type', None):
+                logger.error(f"Failed to load model '{model_name}' locally for types tried: {tried}. Falling back to distilbert-base-uncased (classification)")
+                try:
+                    self.tokenizer = AutoTokenizer.from_pretrained("distilbert-base-uncased")
+                    self.model = AutoModelForSequenceClassification.from_pretrained("distilbert-base-uncased")
+                    self.model_type = 'classification'
+                except Exception as e:
+                    logger.error(f"Fallback public model load failed: {e}")
+                    return False
+
+            # Set up pipeline according to detected model type
+            pipe_task = 'text-classification' if self.model_type == 'classification' else 'text-generation'
             self.pipeline = pipeline(
-                "text-generation",
+                pipe_task,
                 model=self.model,
                 tokenizer=self.tokenizer,
-                device=self.device
+                device=_device_arg(self.device)
             )
-            
-            logger.info(f"Model loaded successfully on {self.device}")
+
+            logger.info(f"Model loaded successfully as {self.model_type} on device={self.device}")
             return True
-            
+
         except Exception as e:
             logger.error(f"Error loading model: {str(e)}")
             return False
@@ -69,7 +136,24 @@ class ModelInterface:
         try:
             if not self.pipeline:
                 raise ValueError("Model not loaded. Call load_model first.")
-            
+
+            # If the loaded model is classification, call the pipeline and format results
+            if getattr(self, 'model_type', None) == 'classification':
+                res = self.pipeline(prompt, top_k=top_k)
+                out = []
+                # pipeline may return list of dicts or a list of lists depending on parameters
+                if isinstance(res, list):
+                    for r in res:
+                        if isinstance(r, list):
+                            for it in r:
+                                out.append(f"{it.get('label')}:{it.get('score')}")
+                        else:
+                            out.append(f"{r.get('label')}:{r.get('score')}")
+                else:
+                    out.append(str(res))
+                return out
+
+            # Otherwise treat as generation
             outputs = self.pipeline(
                 prompt,
                 max_length=max_length,
@@ -77,11 +161,10 @@ class ModelInterface:
                 top_p=top_p,
                 top_k=top_k,
                 num_return_sequences=num_return_sequences,
-                pad_token_id=self.tokenizer.eos_token_id
+                pad_token_id=getattr(self.tokenizer, 'eos_token_id', None)
             )
-            
-            return [output["generated_text"] for output in outputs]
-            
+            return [output.get("generated_text", "") for output in outputs]
+
         except Exception as e:
             logger.error(f"Error generating text: {str(e)}")
             return []
@@ -91,15 +174,17 @@ class ModelInterface:
         try:
             if not self.pipeline:
                 raise ValueError("Model not loaded. Call load_model first.")
-            
-            # Construct analysis prompt
+
+            # Classification models return structured labels/scores
+            if getattr(self, 'model_type', None) == 'classification':
+                res = self.pipeline(text, top_k=5)
+                return {"task": task_prompt, "input": text, "classification": res}
+
+            # Otherwise use generation-based analysis
             full_prompt = f"""Task: {task_prompt}
 Text to analyze: {text}
 Analysis:"""
-            
-            # Generate analysis
             analysis = await self.generate(full_prompt, max_length=200)
-            
             if analysis:
                 return {"task": task_prompt, "input": text, "analysis": analysis[0]}
             return None
