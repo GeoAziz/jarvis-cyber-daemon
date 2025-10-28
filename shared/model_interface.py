@@ -1,21 +1,44 @@
+
 import os
 from typing import Dict, List, Optional
-import torch
 from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer, pipeline
 from loguru import logger
+
 
 class ModelInterface:
     def __init__(self, model_dir: str, device: str = None):
         """Initialize model interface"""
         self.model_dir = model_dir
-        self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
         self.model = None
         self.tokenizer = None
         self.pipeline = None
+        # Only import torch and set device if not in test mode
+        if os.getenv("DISTILBERT_TEST_MODE", "0") != "1":
+            import torch
+            self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            self.device = "cpu"
         
+
     async def load_model(self, model_name: str = "Mistral-7B-v0.1", quantization: str = "4bit"):
-        """Load model for inference"""
+        """
+        Load model for inference. If the environment variable DISTILBERT_TEST_MODE=1 is set, always use distilbert-base-uncased for fast CI/tests.
+        """
         try:
+            # Test/CI override: force distilbert for fast tests
+            if os.getenv("DISTILBERT_TEST_MODE", "0") == "1":
+                logger.warning("DISTILBERT_TEST_MODE=1: Forcing use of distilbert-base-uncased for tests/CI.")
+                self.tokenizer = AutoTokenizer.from_pretrained("distilbert-base-uncased")
+                self.model = AutoModelForSequenceClassification.from_pretrained("distilbert-base-uncased")
+                self.model_type = 'classification'
+                self.pipeline = pipeline(
+                    'text-classification',
+                    model=self.model,
+                    tokenizer=self.tokenizer,
+                    device=-1
+                )
+                logger.info("Test model loaded successfully as classification on CPU.")
+                return True
             model_path = os.path.join(self.model_dir, model_name)
             logger.info(f"Loading model from: {model_path}")
 

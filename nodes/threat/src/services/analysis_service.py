@@ -35,6 +35,10 @@ try:
         "threat_model_circuit_breaker_trips_total",
         "Total number of times the model circuit-breaker tripped",
     )
+    DLQ_WRITES = Counter(
+        "threat_dlq_writes_total",
+        "Total number of DLQ writes to object storage when alert publishing fails",
+    )
 except Exception:
     class _Noop:
         def inc(self, *a, **k):
@@ -58,6 +62,7 @@ except Exception:
     MODEL_INFERENCE_LATENCY = _Noop()
     MODEL_FAILURES = _Noop()
     MODEL_CBR_TRIPS = _Noop()
+    DLQ_WRITES = _Noop()
 
 class AnalysisService:
     def __init__(self, storage_service, message_service):
@@ -75,6 +80,117 @@ class AnalysisService:
         self._model_disabled_until = 0.0
         # Allow one half-open probe after cooldown expires
         self._half_open_probe_allowed = False
+        # inference success metric (best-effort)
+        try:
+            from prometheus_client import Counter as _Counter
+            self._model_success_counter = _Counter(
+                "threat_model_inference_success_total",
+                "Total number of successful model inferences",
+            )
+        except Exception:
+            class _NoopCnt:
+                def inc(self, *a, **k):
+                    return None
+            self._model_success_counter = _NoopCnt()
+
+    async def _call_model_with_circuit(self, text: str):
+        """Call the underlying model with timeout, metrics and circuit-breaker.
+
+        Returns a dict on success or an error-dict on failure (so callers can
+        include it in analysis results)."""
+        if not self.model:
+            return {"error": "model_uninitialized"}
+
+        # Circuit-breaker: skip if disabled
+        now = time.time()
+        if now < self._model_disabled_until:
+            logger.warning("Model call skipped due to circuit-breaker until %s", self._model_disabled_until)
+            return {"error": "circuit_breaker_disabled"}
+
+        # If cooldown just expired, allow one half-open probe
+        if self._model_disabled_until and now >= self._model_disabled_until:
+            self._half_open_probe_allowed = True
+            self._model_disabled_until = 0
+
+        inference_timeout = getattr(node_config, "MODEL_INFERENCE_TIMEOUT", 5)
+        try:
+            with MODEL_INFERENCE_LATENCY.time():
+                # Support both async and sync analyze_text implementations
+                analyze = getattr(self.model, "analyze_text", None)
+                if analyze is None:
+                    return {"error": "model_no_analyze"}
+
+                if asyncio.iscoroutinefunction(analyze):
+                    coro = analyze(text)
+                else:
+                    coro = asyncio.to_thread(analyze, text)
+
+                result = await asyncio.wait_for(coro, timeout=inference_timeout)
+
+            # success -> reset failure counter and clear half-open probe
+            self._model_failures = 0
+            self._half_open_probe_allowed = False
+            try:
+                self._model_success_counter.inc()
+            except Exception:
+                pass
+            return result
+
+        except asyncio.TimeoutError:
+            logger.warning("model analysis timed out after %s seconds", inference_timeout)
+            self._model_failures += 1
+            try:
+                MODEL_FAILURES.inc()
+            except Exception:
+                pass
+            # If this was a half-open probe, re-trip immediately; otherwise trip if threshold exceeded
+            max_failures = getattr(node_config, "MODEL_CIRCUIT_BREAKER_MAX_FAILURES", 3)
+            if self._half_open_probe_allowed:
+                cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
+                self._model_disabled_until = time.time() + cooldown
+                logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
+                try:
+                    MODEL_CBR_TRIPS.inc()
+                except Exception:
+                    pass
+                self._half_open_probe_allowed = False
+                return {"error": "timeout"}
+            elif self._model_failures >= max_failures:
+                cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
+                self._model_disabled_until = time.time() + cooldown
+                logger.warning("Model circuit-breaker tripped for %s seconds", cooldown)
+                return {"error": "timeout"}
+            return {"error": "timeout"}
+
+        except Exception as e:
+            logger.warning("model analysis error: %s", e)
+            self._model_failures += 1
+            try:
+                MODEL_FAILURES.inc()
+            except Exception:
+                pass
+            # Handle half-open probe re-trip
+            if self._half_open_probe_allowed:
+                cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
+                self._model_disabled_until = time.time() + cooldown
+                logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
+                try:
+                    MODEL_CBR_TRIPS.inc()
+                except Exception:
+                    pass
+                self._half_open_probe_allowed = False
+
+            max_failures = getattr(node_config, "MODEL_CIRCUIT_BREAKER_MAX_FAILURES", 3)
+            if self._model_failures >= max_failures:
+                cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
+                self._model_disabled_until = time.time() + cooldown
+                logger.warning("Model circuit-breaker tripped for %s seconds", cooldown)
+                try:
+                    MODEL_CBR_TRIPS.inc()
+                except Exception:
+                    pass
+
+            return {"error": str(e)}
         
     async def initialize_model(self, model_dir: str):
         """Initialize the model for threat analysis"""
@@ -160,62 +276,13 @@ class AnalysisService:
                     logger.warning(f"Failed to enqueue inference: {e}")
                 return None
 
-            # Use model to analyze content (run off-loop with timeout and latency metric)
-            inference_timeout = getattr(node_config, "MODEL_INFERENCE_TIMEOUT", 5)
-            try:
-                with MODEL_INFERENCE_LATENCY.time():
-                    coro = asyncio.to_thread(self.model.analyze_text, http_content)
-                    result = await asyncio.wait_for(coro, timeout=inference_timeout)
-                # success -> reset failure counter and clear half-open probe flag
-                self._model_failures = 0
-                self._half_open_probe_allowed = False
-            except asyncio.TimeoutError:
-                logger.warning("model analysis timed out after %s seconds", inference_timeout)
-                self._model_failures += 1
-                try:
-                    MODEL_FAILURES.inc()
-                except Exception:
-                    pass
-                # If this was a half-open probe, re-trip immediately; otherwise trip if threshold exceeded
-                max_failures = getattr(node_config, "MODEL_CIRCUIT_BREAKER_MAX_FAILURES", 3)
-                if self._half_open_probe_allowed:
-                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                    self._model_disabled_until = time.time() + cooldown
-                    logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
-                    try:
-                        MODEL_CBR_TRIPS.inc()
-                    except Exception:
-                        pass
-                    self._half_open_probe_allowed = False
-                elif self._model_failures >= max_failures:
-                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                    self._model_disabled_until = time.time() + cooldown
-                    logger.warning("Model circuit-breaker tripped for %s seconds", cooldown)
+            # Use centralized model caller which handles coroutine/sync models,
+            # timeouts, metrics and circuit-breaker behavior
+            result = await self._call_model_with_circuit(http_content)
+            # if model returned an error-dict, bail out
+            if not result or (isinstance(result, dict) and result.get('error')):
                 return None
-            except Exception as e:
-                logger.warning("model analysis error: %s", e)
-                self._model_failures += 1
-                try:
-                    MODEL_FAILURES.inc()
-                except Exception:
-                    pass
-                # If this was a half-open probe, re-trip immediately; otherwise trip if threshold exceeded
-                max_failures = getattr(node_config, "MODEL_CIRCUIT_BREAKER_MAX_FAILURES", 3)
-                if self._half_open_probe_allowed:
-                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                    self._model_disabled_until = time.time() + cooldown
-                    logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
-                    try:
-                        MODEL_CBR_TRIPS.inc()
-                    except Exception:
-                        pass
-                    self._half_open_probe_allowed = False
-                elif self._model_failures >= max_failures:
-                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                    self._model_disabled_until = time.time() + cooldown
-                    logger.warning("Model circuit-breaker tripped for %s seconds", cooldown)
-                return None
-            
+
             return {
                 "threat_score": result.get("threat_score", 0.0),
                 "threat_detected": result.get("threat_score", 0.0) > 0.7,
@@ -315,59 +382,10 @@ class AnalysisService:
                             # run model inference with timeout and latency metric
                             inference_timeout = getattr(node_config, "MODEL_INFERENCE_TIMEOUT", 5)
                             try:
-                                with MODEL_INFERENCE_LATENCY.time():
-                                    coro = asyncio.to_thread(self.model.analyze_text, features_text)
-                                    model_analysis = await asyncio.wait_for(coro, timeout=inference_timeout)
-                                # success
-                                self._model_failures = 0
-                                self._half_open_probe_allowed = False
-                            except asyncio.TimeoutError:
-                                logger.warning("model analysis timed out after %s seconds", inference_timeout)
-                                model_analysis = {"error": "timeout"}
-                                self._model_failures += 1
-                                try:
-                                    MODEL_FAILURES.inc()
-                                except Exception:
-                                    pass
-                                # If this was a half-open probe, re-trip immediately
-                                if self._half_open_probe_allowed:
-                                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                                    self._model_disabled_until = time.time() + cooldown
-                                    logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
-                                    try:
-                                        MODEL_CBR_TRIPS.inc()
-                                    except Exception:
-                                        pass
-                                    self._half_open_probe_allowed = False
-                                    # don't continue analysis path
-                                    model_analysis = {"error": "timeout"}
+                                model_analysis = await self._call_model_with_circuit(features_text)
                             except Exception as e:
-                                logger.warning("model analysis failed: %s", e)
+                                logger.warning("model_analysis helper failed: %s", e)
                                 model_analysis = {"error": str(e)}
-                                self._model_failures += 1
-                                try:
-                                    MODEL_FAILURES.inc()
-                                except Exception:
-                                    pass
-                                if self._half_open_probe_allowed:
-                                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                                    self._model_disabled_until = time.time() + cooldown
-                                    logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
-                                    try:
-                                        MODEL_CBR_TRIPS.inc()
-                                    except Exception:
-                                        pass
-                                    self._half_open_probe_allowed = False
-
-                            max_failures = getattr(node_config, "MODEL_CIRCUIT_BREAKER_MAX_FAILURES", 3)
-                            if self._model_failures >= max_failures:
-                                cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                                self._model_disabled_until = time.time() + cooldown
-                                logger.warning("Model circuit-breaker tripped for %s seconds", cooldown)
-                                try:
-                                    MODEL_CBR_TRIPS.inc()
-                                except Exception:
-                                    pass
                     
                     anomaly = {
                         **packet_data,
@@ -448,7 +466,22 @@ class AnalysisService:
             except Exception:
                 pass
         except Exception as e:
-            logger.error(f"Error notifying anomalies: {str(e)}")
+            logger.error(f"Error notifying anomalies (will attempt DLQ): {str(e)}")
+            # Attempt to write anomalies to DLQ (MinIO) so events are not lost
+            try:
+                import uuid
+                dlq_id = f"alert_{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}"
+                # StorageService.store_dlq will return False on failure
+                ok = await self.storage_service.store_dlq(dlq_id, {"anomalies": anomalies}, reason="publish_failed")
+                if ok:
+                    try:
+                        DLQ_WRITES.inc(len(anomalies) if hasattr(anomalies, '__len__') else 1)
+                    except Exception:
+                        pass
+                else:
+                    logger.error("DLQ write failed for anomalies, alert lost: %s", dlq_id)
+            except Exception as e2:
+                logger.error(f"Failed to write anomalies to DLQ: {e2}")
     
     async def get_latest_analysis(self) -> Dict:
         """Get the latest analysis results"""
@@ -524,47 +557,11 @@ class AnalysisService:
                                 anomaly["model"] = {"error": "enqueue_failed"}
                         else:
                             try:
-                                with MODEL_INFERENCE_LATENCY.time():
-                                    coro = asyncio.to_thread(self.model.analyze_text, pkt_dict.get("payload", ""))
-                                    model_result = await asyncio.wait_for(coro, timeout=inference_timeout)
+                                model_result = await self._call_model_with_circuit(pkt_dict.get("payload", ""))
                                 anomaly["model"] = model_result
-                                self._model_failures = 0
-                                self._half_open_probe_allowed = False
-                            except asyncio.TimeoutError:
-                                logger.warning("model analysis timed out after %s seconds", inference_timeout)
-                                anomaly["model"] = {"error": "timeout", "timeout_sec": inference_timeout}
-                                self._model_failures += 1
-                                try:
-                                    MODEL_FAILURES.inc()
-                                except Exception:
-                                    pass
-                                # If this was a half-open probe, re-trip immediately
-                                if self._half_open_probe_allowed:
-                                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                                    self._model_disabled_until = time.time() + cooldown
-                                    logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
-                                    try:
-                                        MODEL_CBR_TRIPS.inc()
-                                    except Exception:
-                                        pass
-                                    self._half_open_probe_allowed = False
                             except Exception as e:
-                                logger.warning("model analysis error: %s", e)
+                                logger.warning("model analysis helper error: %s", e)
                                 anomaly["model"] = {"error": str(e)}
-                                self._model_failures += 1
-                                try:
-                                    MODEL_FAILURES.inc()
-                                except Exception:
-                                    pass
-                                if self._half_open_probe_allowed:
-                                    cooldown = getattr(node_config, "MODEL_CIRCUIT_BREAKER_COOLDOWN", 60)
-                                    self._model_disabled_until = time.time() + cooldown
-                                    logger.warning("Model circuit-breaker re-tripped for %s seconds (half-open probe failed)", cooldown)
-                                    try:
-                                        MODEL_CBR_TRIPS.inc()
-                                    except Exception:
-                                        pass
-                                    self._half_open_probe_allowed = False
 
                         max_failures = getattr(node_config, "MODEL_CIRCUIT_BREAKER_MAX_FAILURES", 3)
                         if self._model_failures >= max_failures:

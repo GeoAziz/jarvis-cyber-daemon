@@ -1,0 +1,65 @@
+{
+    "deployment": {
+        "threat_detection": {
+            "optimization_level": "high",
+            "quantization": "int8",
+            "batch_size": 1,
+            "max_sequence_length": 512,
+            "runtime_options": {
+                "num_threads": 4,
+                "enable_cuda": true,
+                "cuda_memory_fraction": 0.5
+            }
+        },
+        "vulnerability_assessment": {
+            "optimization_level": "medium",
+            "quantization": "int8",
+            "batch_size": 1,
+            "max_sequence_length": 512,
+            "runtime_options": {
+                "num_threads": 4,
+                "enable_cuda": true,
+                "cuda_memory_fraction": 0.3
+            }
+        },
+        "incident_response": {
+            "optimization_level": "medium",
+            "quantization": "int8",
+            "batch_size": 1,
+            "max_sequence_length": 512,
+            "runtime_options": {
+                "num_threads": 4,
+                "enable_cuda": true,
+                "cuda_memory_fraction": 0.3
+            }
+        }
+    },
+    "serving": {
+        "api": {
+            "host": "0.0.0.0",
+            "port": 8000,
+            "workers": 4,
+            "timeout": 30
+        },
+        "monitoring": {
+            "enable_metrics": true,
+            "prometheus_port": 9090
+        },
+        "logging": {
+            "level": "INFO",
+            "format": "json",
+            "output": "stdout"
+        }
+    },
+    "scaling": {
+        "max_batch_size": 32,
+        "dynamic_batching": true,
+        "batch_timeout_ms": 50,
+        "instance_groups": [
+            {
+                "count": 1,
+                "kind": "KIND_GPU"
+            }
+        ]
+    }
+}

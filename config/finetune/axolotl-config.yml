@@ -1,0 +1,71 @@
+# Axolotl Configuration for JARVIS Threat Detection
+
+base_model: ZySec-AI/SecurityLLM
+model_type: LlamaForCausalLM
+tokenizer_type: LlamaTokenizer
+
+# Model Loading Settings
+load_in_8bit: false
+load_in_4bit: true
+use_flash_attention: true
+
+# LoRA Configuration
+adapter: lora
+lora_model_dir: models/threat_detection_lora
+lora_r: 8
+lora_alpha: 32
+lora_dropout: 0.05
+lora_target_modules:
+  - q_proj
+  - v_proj
+  - k_proj
+  - o_proj
+
+# Training Configuration
+sequence_len: 2048
+sample_packing: true
+pad_to_sequence_len: true
+
+learning_rate: 2e-4
+train_batch_size: 2
+micro_batch_size: 1
+num_epochs: 3
+lr_scheduler: cosine
+warmup_steps: 100
+weight_decay: 0.01
+gradient_accumulation_steps: 4
+gradient_checkpointing: true
+val_batch_size: 2
+
+# Dataset Configuration
+datasets:
+  - path: data/threat_detection
+    type: json
+    field_name: text
+    format: jinja
+    template: |
+      Below is a security log or network traffic pattern. Analyze it for potential threats:
+      {{ text }}
+      Analysis:
+
+# Evaluation
+evaluation:
+  loss: CrossEntropyLoss
+  metric: accuracy
+  eval_steps: 100
+  save_steps: 200
+
+# Optimization
+optimization_level: O2
+trust_remote_code: true
+fsdp:
+  - full_shard
+  - auto_wrap
+  - offload_param
+  - backward_prefetch
+
+wandb:
+  enabled: true
+  project: jarvis-threat-detection
+  entity: your-org
+  tags: ["security", "threat-detection", "fine-tuning"]

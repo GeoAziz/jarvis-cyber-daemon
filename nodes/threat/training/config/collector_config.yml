@@ -1,0 +1,122 @@
+"""
+Configuration for threat intelligence collectors
+"""
+
+# Base path for data storage
+base_path: "/mnt/devmandrive/jarvis-cyber-daemon/data/threat_intel"
+
+# API Keys (replace with actual keys)
+api_keys:
+  # Core threat intel
+  otx: "your_otx_api_key"
+  virustotal: "your_vt_api_key"
+  
+  # Vendor specific
+  msrc: "your_msrc_api_key"
+  mandiant: "your_mandiant_api_key"
+  crowdstrike_id: "your_cs_client_id"
+  crowdstrike_secret: "your_cs_client_secret"
+  
+  # Cloud providers
+  aws_access_key: "your_aws_access_key"
+  aws_secret_key: "your_aws_secret_key"
+  azure_tenant_id: "your_azure_tenant_id"
+  azure_client_id: "your_azure_client_id"
+  azure_client_secret: "your_azure_client_secret"
+  gcp_org_id: "your_gcp_org_id"
+
+# Collection settings
+collection:
+  # Default collection interval in minutes
+  interval: 60
+  
+  # Maximum age of cached data in hours
+  cache_ttl: 24
+  
+  # Concurrent request limits
+  max_concurrent_requests: 10
+  
+  # Retry settings
+  max_retries: 3
+  retry_delay: 5
+
+# Source-specific settings
+sources:
+  emerging_threats:
+    enabled: true
+    priority: high
+    
+  abuse_ch:
+    enabled: true
+    feeds:
+      - ssl-blacklist
+      - urlhaus
+      - feodo
+      
+  otx:
+    enabled: true
+    pulse_days: 30
+    
+  cisa_kev:
+    enabled: true
+    
+  stix:
+    enabled: true
+    collections:
+      - enterprise-attack
+      - mobile-attack
+      - ics-attack
+      
+  msrc:
+    enabled: true
+    update_age_days: 90
+    
+  virustotal:
+    enabled: true
+    max_reports: 1000
+    
+  mandiant:
+    enabled: true
+    report_types:
+      - threat-report
+      - malware-analysis
+      
+  crowdstrike:
+    enabled: true
+    report_types:
+      - intelligence
+      - vulnerability
+      
+  ransomware:
+    enabled: true
+    sources:
+      - ransomware_live
+      - id_ransomware
+      - ransomwatch
+      
+  supply_chain:
+    enabled: true
+    sources:
+      - osv
+      - deps_dev
+      - github_advisories
+      
+  cloud_security:
+    enabled: true
+    providers:
+      - aws
+      - azure
+      - gcp
+
+# Output settings
+output:
+  format: json
+  compression: true
+  retention_days: 90
+  
+# Logging settings
+logging:
+  level: INFO
+  file: "collector.log"
+  max_size: 10MB
+  backup_count: 5

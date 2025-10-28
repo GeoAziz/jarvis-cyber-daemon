@@ -40,6 +40,14 @@ jobs:
           python -m pip install --upgrade pip
           pip install pytest
 
+      - name: Run fast unit tests (threat node)
+        env:
+          DISTILBERT_TEST_MODE: 1
+        run: |
+          set -e
+          # Run quick unit tests that don't require heavy ML deps
+          pytest -q nodes/threat/tests
+
       - name: Install heavy ML dependencies (CPU wheels)
         run: |
           # Use CPU PyTorch wheels to avoid GPU requirements on GH runners

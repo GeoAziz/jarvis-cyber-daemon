@@ -1,0 +1,99 @@
+{
+    "models": {
+        "threat_detection": {
+            "model_name": "ibm-research/CTI-BERT",
+            "num_labels": 5,
+            "max_length": 512
+        },
+        "vulnerability_assessment": {
+            "model_name": "ehsanaghaei/SecureBERT",
+            "num_labels": 4,
+            "max_length": 512
+        },
+        "incident_response": {
+            "model_name": "microsoft/deberta-v3-small",
+            "num_labels": 7,
+            "max_length": 512
+        }
+    },
+    "lora": {
+        "threat_detection": {
+            "r": 8,
+            "alpha": 32,
+            "dropout": 0.1,
+            "target_modules": ["query", "value"]
+        },
+        "vulnerability_assessment": {
+            "r": 8,
+            "alpha": 32,
+            "dropout": 0.1,
+            "target_modules": ["query", "value"]
+        },
+        "incident_response": {
+            "r": 4,
+            "alpha": 16,
+            "dropout": 0.05,
+            "target_modules": ["query", "value"]
+        }
+    },
+    "training": {
+        "threat_detection": {
+            "epochs": 3,
+            "batch_size": 4,
+            "gradient_accumulation_steps": 8,
+            "learning_rate": 2e-4,
+            "warmup_steps": 100,
+            "weight_decay": 0.01
+        },
+        "vulnerability_assessment": {
+            "epochs": 3,
+            "batch_size": 4,
+            "gradient_accumulation_steps": 8,
+            "learning_rate": 2e-4,
+            "warmup_steps": 100,
+            "weight_decay": 0.01
+        },
+        "incident_response": {
+            "epochs": 3,
+            "batch_size": 8,
+            "gradient_accumulation_steps": 4,
+            "learning_rate": 3e-4,
+            "warmup_steps": 50,
+            "weight_decay": 0.01
+        }
+    },
+    "optimization": {
+        "quantization": {
+            "load_in_4bit": true,
+            "bnb_4bit_quant_type": "nf4",
+            "bnb_4bit_compute_dtype": "float16",
+            "bnb_4bit_use_double_quant": true
+        },
+        "mixed_precision": {
+            "enabled": true,
+            "dtype": "float16"
+        }
+    },
+    "evaluation": {
+        "metrics": [
+            "accuracy",
+            "precision",
+            "recall",
+            "f1"
+        ],
+        "threshold": {
+            "accuracy": 0.85,
+            "f1": 0.80
+        }
+    },
+    "hardware": {
+        "gpu_memory": "2GB",
+        "gradient_checkpointing": true,
+        "cpu_offload": true
+    },
+    "paths": {
+        "data_dir": "data/processed",
+        "model_dir": "models/trained",
+        "log_dir": "logs/training"
+    }
+}

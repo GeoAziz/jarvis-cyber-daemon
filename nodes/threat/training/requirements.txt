@@ -1,0 +1,48 @@
+pandas>=1.5.0
+numpy>=1.21.0
+requests>=2.26.0
+beautifulsoup4>=4.9.3
+lxml>=4.9.0
+pyyaml>=6.0
+python-dateutil>=2.8.2
+tqdm>=4.65.0
+
+# Core security data processing
+python-json-logger>=2.0.7
+mitreattack-python>=1.0.0
+nvdlib>=0.7.0
+policy-sentry>=0.12.0
+pyarrow>=10.0.0
+defusedxml>=0.7.1
+
+# New threat intel sources
+stix2>=3.0.0
+taxii2-client>=2.3.0
+virustotal-python>=1.0.0
+OTXv2>=1.5.12
+requests-cache>=1.0.0
+
+# Emerging Threats and IDS rules parsing
+ruamel.yaml>=0.17.21
+suricata-update>=1.2.0
+
+# Additional API clients
+msrc-security-updates>=1.0.0
+crowdstrike-falconpy>=1.0.0
+
+# SSL/TLS certificate handling
+cryptography>=40.0.0
+pyOpenSSL>=23.0.0
+
+# Enhanced data processing
+scipy>=1.7.0
+scikit-learn>=1.0.0
+nltk>=3.6.0
+
+# Parallel processing
+joblib>=1.1.0
+multiprocessing-logging>=0.3.1
+
+# Data validation
+pydantic>=2.0.0
+jsonschema>=4.0.0

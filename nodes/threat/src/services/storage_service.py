@@ -57,6 +57,38 @@ class StorageService:
             logger.error(f"Failed to store analysis: {str(e)}")
             raise
 
+    async def store_dlq(self, dlq_id: str, payload: Dict, reason: str = "publish_failed"):
+        """Store a failed message (dead-letter) in MinIO with metadata.
+
+        Writes the original payload and a small metadata file to allow later
+        inspection and replay.
+        """
+        try:
+            wrapper = {
+                "dlq_id": dlq_id,
+                "reason": reason,
+                "payload": payload
+            }
+            dlq_json = json.dumps(wrapper)
+            dlq_bytes = dlq_json.encode("utf-8")
+            dlq_data = BytesIO(dlq_bytes)
+            object_name = f"dlq/{dlq_id}.json"
+
+            await asyncio.to_thread(
+                self.client.put_object,
+                MINIO_BUCKET,
+                object_name,
+                dlq_data,
+                len(dlq_bytes),
+                {"content_type": "application/json"}
+            )
+            logger.warning(f"Wrote DLQ entry {dlq_id} reason={reason}")
+        except Exception as e:
+            logger.error(f"Failed to write DLQ entry {dlq_id}: {e}")
+            # Do not re-raise; DLQ failure should not crash the caller path
+            return False
+        return True
+
     async def get_analysis(self, analysis_id: str) -> List[Dict]:
         """Retrieve analysis results for a specific analysis"""
         try:
