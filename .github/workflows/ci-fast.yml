@@ -34,8 +34,6 @@ jobs:
           pip install pytest
 
       - name: Run fast unit tests
-        env:
-          DISTILBERT_TEST_MODE: 1
         run: |
           # Run focused fast tests (shared + inference + orchestrator)
           pytest -q shared/tests nodes/inference/tests nodes/orchestrator/tests --maxfail=1 -q
