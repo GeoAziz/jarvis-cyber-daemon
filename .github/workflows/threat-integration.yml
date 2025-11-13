@@ -20,6 +20,8 @@ jobs:
           source .venv/bin/activate
           python -m pip install --upgrade pip
           pip install -r nodes/threat/requirements.txt
+          # Ensure pytest is available in the venv for test runs
+          pip install pytest
 
       - name: Prepare .env and secret files
         run: |
